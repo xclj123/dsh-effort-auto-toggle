@@ -62,7 +62,8 @@
     "test:client": "node --test test/client.test.mjs",
     "check": "node tools/check.mjs",
     "install:profile": "node tools/install.mjs",
-    "report": "node lib/report.js"
+    "report": "node lib/report.js",
+    "pack": "npm pack --pack-destination dist"
   },
   "license": "MIT",
   "dsh": {

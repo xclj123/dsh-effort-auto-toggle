@@ -129,6 +129,19 @@ usage 回填（output token、未缓存 input token、prompt cache 读/写）。
 决策行与用量行是分开的：`{"kind":"plan",…}` 记录当时为什么选这个档位，
 用量行记录这一步实际花了多少；`lib/report.js` 只统计用量行。
 
+## 仓库结构
+
+```
+lib/            插件运行时（host 侧 index.js + 浏览器 bundle client.js + 各纯函数模块）
+test/           node --test，零依赖
+tools/          install.mjs（装进 profile）、check.mjs（自检）
+dist/           历史发布包 *.tgz，与 GitHub Release 资产同字节
+docs/           图标与截图（市场卡片用）
+cordis.patch.yml  装配补丁（dsh.bundle.patch）
+```
+
+报告脚本在本机账本目录 `~/.dsh/effort-auto-toggle/` 读数据，仓库里不放运行期账本。
+
 ## 卸载
 
 ```bash

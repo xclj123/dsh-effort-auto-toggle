@@ -158,6 +158,19 @@ Decision rows and usage rows are separate: `{"kind":"plan",…}` records why tha
 effort was chosen, the usage row records what the step actually cost;
 `lib/report.js` counts usage rows only.
 
+## Repository layout
+
+```
+lib/            plugin runtime (host-side index.js, browser bundle client.js, pure modules)
+test/           node --test, zero dependencies
+tools/          install.mjs (installs into a profile), check.mjs (self-check)
+dist/           published tarballs (*.tgz), byte-identical to the GitHub Release assets
+docs/           icon and screenshot used by the marketplace card
+cordis.patch.yml  bundle patch (dsh.bundle.patch)
+```
+
+The report reads the live ledger from `~/.dsh/effort-auto-toggle/`; no runtime ledger is kept in the repo.
+
 ## Uninstall
 
 ```bash

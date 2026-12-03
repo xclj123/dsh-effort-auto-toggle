@@ -3,3 +3,7 @@ node_modules/
 *.tmp
 *.tmp-install
 .DS_Store
+# local-only working material (layout: notes/workplace.md)
+backup/
+data/
+notes/
