@@ -39,8 +39,12 @@ DeepSeek Harness（DSH）桌面版的推理档位自动调度插件：在输入�
 - **决策 chip**（0.4.0）：按钮 tooltip 里多一行「上次判定」，例如
   `low · minimax 12 → low`（语义档 · 打分来源 分数 → 实际档位），和统计行共用一次
   settings 写入，不额外增加热路径开销。
-- **`/effort` 命令**（0.4.0）：`/effort`（= status）看开关、模型、档位表、当前线缆档位、
-  上次判定与节省统计；`/effort on|off` 开关自动调度；`/effort low|high|max` 手动钉档。
+- **`/effort` 命令**（0.4.0 / 0.4.2 加旗标）：`/effort`（= status）看开关、模型、厂商族、
+  档位表、当前线缆档位、上次判定与节省统计；`/effort on|off` 开关自动调度；
+  `/effort low|high|max` 手动钉档。0.4.2 起支持 `--json`（一行机器可读输出）、
+  `--dry-run`（`-n`，只说不做）、`--help`（`-h`），并保证每条输出 ≤100 列。
+- **当步升档**（0.4.2）：新增 `agent/pre-step` 钩子。以前重工具调用只能在**下一步**生效，
+  现在同一轮里工具一重，**当步**的推理档位就跟着抬（只升不降，与手动档位无冲突）。
 - **费用估算**（0.4.0）：报表按内置价目表（deepseek / glm / minimax / kimi / qwen / doubao，
   含 DeepSeek 峰谷分时）估算花费；目录里没有的模型诚实地记成「未计价」而不是瞎猜，
   可以用 `<账本目录>/prices.json` 补价目。
@@ -106,6 +110,8 @@ node tools/install.mjs --profile "<…>/profiles/desktop" --force <其余参数�
 4. 每条回复下方角标显示该请求实际用的档位。
 5. 命令行里 `/effort` 可以随时看状态、开关自动、或手动钉一个档位
    （`/effort on` / `off` / `low` / `high` / `max`）。
+   `/effort status --json` 给脚本吃，`/effort max -n` 先看会做什么再决定，
+   `/effort help` 列出全部旗标。
 
 ## 账本与报告
 
@@ -175,9 +181,9 @@ node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEven
 
 ## 兼容性
 
-宿主依赖点（0.4.0 已在 DSH **0.2.2-rc.3** 与 **0.2.2-rc.5** 的 asar 源码里各复核一遍，两版一致）：
+宿主依赖点（0.4.1 已在 DSH **0.2.2-rc.3**、**0.2.2-rc.5** 与 **0.3.0-rc.2** 的 asar 源码里各复核一遍，三版一致）：
 
-**兼容 DSH 0.2.1 到 0.2.2-rc.5**：插件运行时自动探测宿主能力——旧宿主继续走
+**兼容 DSH 0.2.1 到 0.3.0-rc.2**：插件运行时自动探测宿主能力——旧宿主继续走
 `agent/request` 改写路径，新宿主（effort 改走 `agent.model.select()`，`agent/request`
 只读校验）自动切换到 claim-time 决策路径，无需分别安装。
 
@@ -204,6 +210,10 @@ node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEven
   `configForms` / `remote.settings` 的四个包）
 - `commands` 服务（`/effort` 命令，0.4.0）：`ctx.inject(['commands'])` 拿不到就静默不注册，
   老宿主上插件其余功能照常
+- `agent/pre-step` 钩子（0.4.2 当步升档）：`preStep(target, position)` 里
+  `payload.modelSelection` 与本步 decision 的 `selection` 是同一对象且未冻结，钩子是
+  异步的、早于步骤准备——所以在钩子里等一次档位探测再把 `reasoningEffort` 写回去是安全的。
+  钩子注册用 `{ prepend: true }`，与宿主自己的 `installModelSelection` 同款
 
 **主动放弃的宿主面**：`appendPluginRecord`（会话内自埋点）与 `sessionProjections` 投影注册。
 前者所在的 `@deepseek-ai/dsh-session` 不在 profile 依赖里，local plugin 解析不到；

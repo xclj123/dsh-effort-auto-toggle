@@ -116,10 +116,21 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
   const claim = (text, turn = 1) =>
     handlers.get('agent/inbox/claimed').cb({ message: { role: 'user', content: [{ type: 'text', text }] }, turn, agent: agentOf() });
   const broadcast = (session, event) => handlers.get('session/event').cb(session, event);
+  // 0.4.2: the host runs `agent/pre-step` before every step and reads the step's
+  // selection straight off the payload, so the harness must expose the same
+  // object the plugin is allowed to mutate.
+  const preStep = async (events = [], turn = 1, step = 2) => {
+    const agent = agentOf(events);
+    const payload = { agent, messages: [], turn, step, signal: { aborted: false }, modelSelection: { ...selection } };
+    const handler = handlers.get('agent/pre-step');
+    if (!handler) throw new Error('agent/pre-step is not registered');
+    const decision = await handler.cb(payload, async () => ({ kind: 'enter', messages: [] }));
+    return { decision, payload, effort: payload.modelSelection.reasoningEffort };
+  };
   // 0.2.7: the toggle's source of truth is back to the settings value (the
   // client writes through the remote.settings RPC); arm() flips the store.
   const arm = (on) => { store.autoOn = on; };
-  return { dir, logs, request, claim, store, broadcast, selection, selectCalls, commands, arm, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, logs, request, claim, store, broadcast, preStep, selection, selectCalls, commands, arm, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 const userMsg = (text) => ({ type: 'user/message', data: { role: 'user', content: [{ type: 'text', text }] } });
@@ -272,6 +283,71 @@ function loopValidate(out, selection) {
   if (out.reasoningEffort !== selection.reasoningEffort)
     throw new Error('proposed effort differs from the step selection: use agent.model.select() before step preparation');
 }
+
+// The host's event carries `arguments` (session-events.js:argsSizeOf), not `args`.
+const toolHeavy = (text) => ([
+  userMsg(text),
+  { type: 'tool/call', data: { name: 'read', arguments: { path: 'x'.repeat(2000) } } },
+]);
+
+test('0.4.2 pre-step: a heavy tool payload raises the level inside the same turn', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    await h.claim('看看这个函数');
+    const atClaim = h.selection.reasoningEffort;
+    assert.equal(atClaim, 'low');
+    // The claim fires once per turn; only the per-step hook can react now.
+    const { effort } = await h.preStep(toolHeavy('看看这个函数'), 1, 2);
+    assert.equal(effort, 'high');
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 pre-step: it never lowers a level the turn already reached', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    await h.claim('帮我设计一套完整的缓存架构，要求并发安全并写测试');
+    assert.equal(h.selection.reasoningEffort, 'max');
+    const { effort } = await h.preStep([userMsg('帮我设计一套完整的缓存架构，要求并发安全并写测试')], 1, 2);
+    assert.equal(effort, 'max');
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 pre-step: a manual pick is not escalated', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    // A first turn establishes our own baseline, then the user moves the picker
+    // themselves: the change away from our write is what marks it manual.
+    await h.claim('帮我设计一套完整的缓存架构，要求并发安全并写测试');
+    assert.equal(h.selection.reasoningEffort, 'max');
+    h.selection.reasoningEffort = 'low';
+    await h.claim('看看这个函数');
+    assert.equal(h.selection.reasoningEffort, 'low', 'the manual pick survives the claim');
+    const { effort } = await h.preStep(toolHeavy('看看这个函数'), 2, 2);
+    assert.equal(effort, 'low', 'a heavy tool payload must not override the user');
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 pre-step: auto off means the hook is inert', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(false);
+    const before = h.selection.reasoningEffort;
+    const { effort } = await h.preStep(toolHeavy('看看这个函数'), 1, 2);
+    assert.equal(effort, before);
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 pre-step: a route with no reasoning dial is never touched', async () => {
+  const h = harness({}, undefined, { modern: true, noReasoning: true });
+  try {
+    h.arm(true);
+    const { effort } = await h.preStep(toolHeavy('看看这个函数'), 1, 2);
+    assert.equal(effort, h.selection.reasoningEffort);
+  } finally { h.cleanup(); }
+});
 
 test('modern claimed: a simple message selects low at claim time; the request stays read-only', async () => {
   const h = harness({}, undefined, { modern: true });
@@ -701,6 +777,61 @@ test('0.4.0 command: /effort status reports the switch, the ladder and the last 
     assert.match(result.text, /auto on/);
     assert.match(result.text, /low -> high -> max/);
     assert.match(result.text, /last decision:/);
+  } finally { h.cleanup(); }
+});
+
+const cmdAgent = () => ({
+  session: { id: 'sess-1' },
+  model: {
+    current: () => ({ provider: 'bigmodel', model: 'glm-5.3-3-step', reasoningEffort: 'high' }),
+    select: () => {},
+  },
+});
+
+test('0.4.2 command: --json prints one object and nothing else', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    const result = await h.commands.get('effort').handler({ agent: cmdAgent(), rawInput: 'status --json' });
+    assert.equal(result.kind, 'success');
+    const parsed = JSON.parse(result.text);
+    assert.equal(parsed.auto, true);
+    assert.deepEqual(parsed.levels, ['low', 'high', 'max']);
+    assert.equal(parsed.wire, 'high');
+    assert.equal(parsed.vendor.startsWith('glm'), true, 'the vendor family is reported');
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 command: --dry-run writes nothing and says what it would do', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(false);
+    const before = h.store.autoOn;
+    const result = await h.commands.get('effort').handler({ agent: cmdAgent(), rawInput: 'on --dry-run' });
+    assert.equal(result.kind, 'success');
+    assert.match(result.text, /would turn auto on/);
+    assert.equal(h.store.autoOn, before, 'a dry run must not touch the setting');
+    const short = await h.commands.get('effort').handler({ agent: cmdAgent(), rawInput: 'max -n' });
+    assert.match(short.text, /would select max/);
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 command: every emitted line stays inside 100 columns', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    const result = await h.commands.get('effort').handler({ agent: cmdAgent(), rawInput: 'status' });
+    for (const line of result.text.split('\n'))
+      assert.ok(line.length <= 100, `line too long (${line.length}): ${line}`);
+  } finally { h.cleanup(); }
+});
+
+test('0.4.2 command: help lists the flags', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    const result = await h.commands.get('effort').handler({ agent: cmdAgent(), rawInput: 'help' });
+    assert.match(result.text, /--json/);
+    assert.match(result.text, /--dry-run/);
   } finally { h.cleanup(); }
 });
 

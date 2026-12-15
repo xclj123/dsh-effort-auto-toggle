@@ -1,5 +1,77 @@
 # 变更记录
 
+## 0.4.2 — 2026-12-15
+
+Second upgrade batch from the rc.5 review: the two items that were blocked on host
+internals, plus the packaging work that makes the repo shippable on its own.
+
+- **Added: same-step upgrade through `agent/pre-step`.** Until now a heavy tool
+  payload could only lift the *next* request, because `agent/inbox/claimed` fires
+  before the step runs. `preStep(target, position)` hands the plugin
+  `payload.modelSelection` — the very object that becomes this step's
+  `decision.selection`, not a copy and not frozen — so awaiting a ladder probe and
+  writing `reasoningEffort` back changes the step that is about to run. The hook is
+  registered with `{ prepend: true }`, the same way the host's own
+  `installModelSelection` does it. Guard rails, in order: bail on
+  `decision.kind === 'reject'`, on a missing agent/model, on the switch being off,
+  on a route already known to reject effort, on an empty ladder, on a manual pick
+  that is itself valid on this ladder, and on a wire level the ladder does not
+  contain. It only ever moves **up** (`indexOf(effort) <= currentIndex` returns
+  untouched), so it can never undo a deliberate cheap step.
+- **Added: tool load is read from two sources.** `recentCallsFor(sessionId)` sees
+  the tool calls broadcast over `agent/inbox/claimed` (previous turns); the
+  session's own events see the ones that ran *in this step*, which the broadcast
+  cannot have seen yet. The pre-step hook concatenates both and lets the larger
+  one win, which is what makes a single 4000-character tool result lift its own
+  step instead of the next one.
+- **Fixed: `lib/vendors.js` is wired in.** The module shipped in 0.4.1 but nothing
+  imported it, so `lib/index.js` still fell back to `DEFAULT_LADDER` (`low/high/max`)
+  while the probe was in flight — and on a route whose ladder is
+  `low/high/highx/max/ultra` that fallback schedules a level the adapter may not
+  accept. `effortLadderFor` now tries `vendorLadder(provider, model)` before the
+  default, and answers an empty ladder (schedule nothing) for families it does not
+  recognise with high confidence. `DEFAULT_LADDER` is now only the last resort for
+  a route with no probe answer *and* no confident vendor row.
+- **Added: `vendorFor` / `vendorLadder` / `isForcedThinkingRoute` / `describeVendor`
+  are public** — `package.json` exports `./vendors` with `lib/vendors.d.ts` beside
+  it, and `/effort status` prints the family (`glm (high)`) so a wrong ladder is
+  visible without reading the ledger.
+- **Added: `/effort` flags.** `--json` prints one object
+  (`{auto, provider, model, vendor, levels, wire, lastDecision, stats}`) for scripts;
+  `--dry-run` / `-n` reports what a change *would* do and writes nothing (also
+  accepted as `--yes` / `-y` for scripts that would rather not be asked);
+  `--help` / `-h` lists the flags. Every non-JSON line is clipped to 100 columns so
+  a long ladder or a long model id cannot wreck the transcript.
+- **Fixed: the English UI showed Chinese key tips.** `lib/client.js` registered an
+  `en` dictionary missing all 11 `keytip.*` keys, so the fallback leaked the Chinese
+  strings. All eight locales (zh/en/ja/es/fr/de/ru/pt — the exact set
+  `dsh-client-locale` itself ships) now carry the same 20 keys, and a test asserts
+  the key sets stay identical.
+- **Added: CI** (`.github/workflows/ci.yml`): node 20 and 22 on ubuntu and windows,
+  running `npm test`, `tools/check.mjs` and `npm pack`. The suite is offline, so a
+  red build is a real regression rather than a flaky endpoint.
+- **Added: vendor unit tests** (`test/vendors.test.mjs`, 7 cases) and 9 more host
+  cases covering the pre-step hook and the new flags — 94 tests total.
+
+## 0.4.1 — 2026-12-15
+
+Compatibility release for DSH **0.3.0-rc.2**. No behaviour changes.
+
+- **Fixed: the plugin was silently disabled on DSH 0.3.x.** `package.json` declared
+  `engines.dsh: ">=0.2.1 <0.3.0-0"`. `dsh-app-boot` reads that field in
+  `unmetRequirements()` and, when present, **ignores `peerDependencies` entirely**;
+  a mismatch makes it drop the plugin in `prepareProfileEntries()` with only a
+  `disabling profile plugin …` line on stderr. The upper bound is now
+  `<0.4.0-0`, so 0.3.0-rc.2 loads. Verified with
+  `semver.satisfies('0.3.0-rc.2', '>=0.2.1 <0.4.0-0', {includePrerelease:true})` → true.
+- **Verified against 0.3.0-rc.2**: every host anchor this plugin touches still exists
+  with an unchanged signature — `Model.current/select` (dsh-agent/src/runtime-types.ts:54),
+  `agent/inbox/claimed` (:329), `agent/request` (:374, still deprecated but the plugin
+  only reads it), `llm.resolveModelInfo` (dsh-llm/src/index.ts:755), `session/event`
+  (dsh-session/src/index.ts:75), `conversation.input.right` / `conversation.chat.assistant-actions`,
+  `configForms`, `settings.describe/update/mutate`, `locale.register`,
+  `sessions.binding(...).projections.faceOf`. Nothing else needed to change.
+
 ## 0.4.0 — 2026-11-26
 
 P1 from the rc.5 review, minus the session projection (deliberately not taken:

@@ -1,0 +1,58 @@
+name: CI
+
+# The suite is pure Node with no network: the MiniMax scorer is stubbed, the
+# host is a hand-rolled harness, and every fixture is a literal. That makes CI
+# cheap and also means a red build is always a real regression, never a flake
+# from a remote endpoint.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['20', '22']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci --omit=dev || npm install --no-audit --no-fund
+
+      - name: Test
+        run: npm test
+
+      - name: Check manifest wiring
+        run: node tools/check.mjs
+
+      # Packaging is what actually ships; a broken `files` list or a missing
+      # lib/*.js only shows up here, so it runs on every push rather than only
+      # on a release tag.
+      - name: Pack
+        run: npm pack --pack-destination dist
+
+      - name: Upload tarball
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '22'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-effort-auto-toggle-tgz
+          path: dist/*.tgz
+          if-no-files-found: error
+          retention-days: 14

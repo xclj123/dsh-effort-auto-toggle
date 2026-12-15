@@ -63,6 +63,13 @@ passthrough path, killing that class of errors at the root.
 - **`/effort` command** (0.4.0): `/effort` (= status) shows the switch, the
   model, the ladder, the current wire effort, the last decision and the savings
   line; `/effort on|off` flips scheduling; `/effort low|high|max` pins a rung.
+  Since 0.4.2 it also takes `--json` (one machine-readable object), `--dry-run`
+  (`-n`, say what would happen and write nothing), and `--help` (`-h`); every
+  non-JSON line is clipped to 100 columns.
+- **Same-step upgrade** (0.4.2): a new `agent/pre-step` hook. A heavy tool call
+  used to lift the tier only from the *next* request; now it raises the effort
+  of the step that made the call. Upgrade-only — it never lowers a level and
+  never fights a manual pick.
 - **Cost estimate** (0.4.0): the report prices every step against a built-in
   catalog (deepseek / glm / minimax / kimi / qwen / doubao, including DeepSeek's
   peak/off-peak schedule). A model outside the catalog is reported as
@@ -71,7 +78,7 @@ passthrough path, killing that class of errors at the root.
 
 ## Requirements
 
-- DeepSeek Harness desktop 0.2.1 through **0.2.2-rc.3** (anchor list under
+- DeepSeek Harness desktop 0.2.1 through **0.3.0-rc.2** (anchor list under
   "Compatibility")
 - Node.js >= 20 (for the installer and tests; the DSH-bundled node works)
 
@@ -132,7 +139,9 @@ YAML-only fields: `scoreTimeoutMs` (default 9000ms), `clampForcedThinkingOff`
    behaves natively.
 4. Each reply carries a badge with the effort actually used.
 5. `/effort` in the composer shows the state and can flip the switch or pin a
-   rung (`/effort on` / `off` / `low` / `high` / `max`).
+   rung (`/effort on` / `off` / `low` / `high` / `max`). `/effort status --json`
+   is for scripts, `/effort max -n` previews a change, `/effort help` lists the
+   flags.
 
 ## Ledger & report
 
@@ -208,9 +217,9 @@ price matching and cost estimates, report de-duplication, button tier labels
 
 ## Compatibility
 
-Host anchor points (verified against the DSH 0.2.2-rc.3 **and** 0.2.2-rc.5 asar; the two agree):
+Host anchor points (verified against the DSH 0.2.2-rc.3, 0.2.2-rc.5 **and** 0.3.0-rc.2 asar; all three agree):
 
-**DSH 0.2.1 through 0.2.2-rc.5**: the plugin
+**DSH 0.2.1 through 0.3.0-rc.2**: the plugin
 probes the host at runtime — legacy hosts keep the `agent/request` rewrite path,
 modern hosts (where effort rides `agent.model.select()` and `agent/request` is
 validated read-only) switch to the claim-time decision path automatically.

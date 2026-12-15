@@ -292,6 +292,26 @@ test('0.1.7 nested inject captures the sessions service even when it is not a ct
 });
 
 // 0.2.4: first-run key tip popover on the composer toggle.
+test('0.4.2 locales: every shipped language carries the full key set', () => {
+  const bundle = loadBundle();
+  const h = makeCtx();
+  bundle.exports.apply(h.ctx);
+  const entry = h.registrations.find((r) => r.kind === 'locale');
+  assert.ok(entry, 'the dictionaries are registered');
+  const ids = Object.keys(entry.dicts).sort();
+  assert.deepEqual(ids, ['de', 'en', 'es', 'fr', 'ja', 'pt', 'ru', 'zh']);
+  const reference = Object.keys(entry.dicts.en).sort();
+  assert.ok(reference.includes('keytip.title'), 'the key tip is translated, not only the button');
+  assert.ok(reference.includes('keytip.close'));
+  for (const id of ids) {
+    assert.deepEqual(Object.keys(entry.dicts[id]).sort(), reference, `${id} is missing or has extra keys`);
+    for (const [key, value] of Object.entries(entry.dicts[id])) {
+      assert.equal(typeof value, 'string', `${id}.${key} must be a string`);
+      assert.ok(value.length > 0, `${id}.${key} must not be empty`);
+    }
+  }
+});
+
 test('key tip popover appears when armed, scored mode, and keyless', () => {
   const { ctx, registrations } = makeCtx();
   loadBundle().exports.apply(ctx);
