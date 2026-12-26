@@ -396,3 +396,66 @@ test('0.2.7 keep-heuristic writes the mode switch through the remote channel', (
   keep.props.onClick();
   assert.deepEqual(remoteCalls, [{ ns: 'dsh-effort-auto-toggle', patch: { mode: 'heuristic' }, revision: 7 }]);
 });
+
+
+// ===========================================================================
+// 0.5.0 — key tip stores the scorer key through the host credential namespace.
+// ===========================================================================
+
+function attachCredentials(harness) {
+  const credentialsCalls = [];
+  const { ctx } = harness;
+  ctx.remote = ctx.remote || {};
+  ctx.remote.credentials = {
+    set: (ref, value) => { credentialsCalls.push({ ref, value }); return Promise.resolve(); },
+  };
+  return { credentialsCalls };
+}
+
+test('0.5.0 key tip: the pasted key goes to remote.credentials.set, never into plugin settings', () => {
+  const harness = makeCtx();
+  const { remoteCalls } = attachRemote(harness);
+  const { credentialsCalls } = attachCredentials(harness);
+  loadBundle().exports.apply(harness.ctx);
+  const { component } = harness.registrations.find((r) => r.kind === 'slot' && r.spec.name === 'conversation.input.right');
+  const scope = fakeScope({ autoOn: true, mode: 'minimax', minimaxApiKey: '', minimaxApiKeyEnv: 'MY_SCORER_KEY' });
+  const nodes = flatten(component({ t, scope }));
+  const keyInput = nodes.find((n) => n.props && n.props['aria-label'] === 'effort-auto-toggle-keytip-key');
+  keyInput.props.onChange({ target: { value: 'sk-ui-cred-test' } });
+  const save = nodes.find((n) => n.props && n.props['aria-label'] === 'effort-auto-toggle-keytip-save');
+  save.props.onClick();
+  assert.deepEqual(credentialsCalls, [{ ref: 'MY_SCORER_KEY', value: 'sk-ui-cred-test' }], 'stored under the configured reference');
+  assert.deepEqual(remoteCalls, [], 'no settings write carrying the secret');
+  assert.ok(!scope.calls.some(([k]) => k === 'minimaxApiKey'), 'no fallback scope.set of the key');
+});
+
+test('0.5.0 key tip: without minimaxApiKeyEnv the reference defaults to MINIMAX_API_KEY', () => {
+  const harness = makeCtx();
+  attachRemote(harness);
+  const { credentialsCalls } = attachCredentials(harness);
+  loadBundle().exports.apply(harness.ctx);
+  const { component } = harness.registrations.find((r) => r.kind === 'slot' && r.spec.name === 'conversation.input.right');
+  const scope = fakeScope({ autoOn: true, mode: 'minimax', minimaxApiKey: '' });
+  const nodes = flatten(component({ t, scope }));
+  const keyInput = nodes.find((n) => n.props && n.props['aria-label'] === 'effort-auto-toggle-keytip-key');
+  keyInput.props.onChange({ target: { value: 'sk-default-ref' } });
+  const save = nodes.find((n) => n.props && n.props['aria-label'] === 'effort-auto-toggle-keytip-save');
+  save.props.onClick();
+  assert.deepEqual(credentialsCalls, [{ ref: 'MINIMAX_API_KEY', value: 'sk-default-ref' }]);
+});
+
+test('0.5.0 tooltip: shows the host-pushed scorer state; key tip hides once the scorer is ready', () => {
+  const { ctx, registrations } = makeCtx();
+  loadBundle().exports.apply(ctx);
+  const { component } = registrations.find((r) => r.kind === 'slot' && r.spec.name === 'conversation.input.right');
+  const keyless = fakeScope({ autoOn: true, mode: 'minimax', minimaxApiKey: '', scorerSummary: 'heuristic (no key: MINIMAX_API_KEY)' });
+  const keylessNodes = flatten(component({ t, scope: keyless }));
+  const keylessButton = keylessNodes.find((n) => n.type === 'button' && n.props['aria-label'] === 'effort-auto-toggle-button');
+  assert.ok(keylessButton.props.title.includes('btn.scorer heuristic (no key: MINIMAX_API_KEY'), 'tooltip states the honest fallback');
+  assert.ok(keylessNodes.some((n) => n.props && n.props['aria-label'] === 'effort-auto-toggle-keytip'), 'key tip offers to configure a key');
+  const ready = fakeScope({ autoOn: true, mode: 'minimax', minimaxApiKey: '', scorerSummary: 'minimax (credentials:MINIMAX_API_KEY)' });
+  const readyNodes = flatten(component({ t, scope: ready }));
+  const readyButton = readyNodes.find((n) => n.type === 'button' && n.props['aria-label'] === 'effort-auto-toggle-button');
+  assert.ok(readyButton.props.title.includes('btn.scorer minimax (credentials:MINIMAX_API_KEY)'));
+  assert.ok(!readyNodes.some((n) => n.props && n.props['aria-label'] === 'effort-auto-toggle-keytip'), 'no popover once credentials resolve');
+});

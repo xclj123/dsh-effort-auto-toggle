@@ -48,10 +48,28 @@ DeepSeek Harness（DSH）桌面版的推理档位自动调度插件：在输入�
 - **费用估算**（0.4.0）：报表按内置价目表（deepseek / glm / minimax / kimi / qwen / doubao，
   含 DeepSeek 峰谷分时）估算花费；目录里没有的模型诚实地记成「未计价」而不是瞎猜，
   可以用 `<账本目录>/prices.json` 补价目。
+- **宿主凭据存 key**（0.5.0）：引导卡粘贴的 key 写入宿主凭据服务（`remote.credentials.set`），
+  每次打分前按 `minimaxApiKeyEnv`（默认 `MINIMAX_API_KEY`）现查现用，不跨调用缓存；插件设置、
+  账本、日志都不落明文。`minimaxApiKey` 仅作兼容覆盖项并标记为 secret（设置读回脱敏）。
+  按钮 tooltip 与 `/effort status` 会如实显示 `scorer: minimax (credentials:REF)` 或
+  `heuristic (no key: REF)`。
+- **打分带上下文 + 低置信向上取档**（0.5.0）：打分器在消息前收到一段 `[会话上下文]`
+  （上轮档位、上轮收尾、近 10 分钟工具失败数、未完成待办提示、最近助手摘要）。
+  无数字分数或距档位线 5 分内的判定视为低置信，向上取一档（如 low 32 → high），
+  plan 行记 `minimax+calibrated`。
+- **回合内粘性**（0.5.0）：同一轮里一旦抬到某档，后续更简单的步骤不会降回去
+  （由 `agent/pre-step` 权威判定保证）；下一轮重新开始，可以回落。原生手选或
+  `/effort low|high|max` 的档位在本会话内会被尊重——自动调度靠边站，直到把「自动」
+  关掉再打开。状态按会话隔离，子代理不会读走或清掉父会话的手选。
+- **子代理策略**（0.5.0）：`subagentPolicy` = `cap`（默认，子代理最高只到 high）/
+  `inherit`（同主调度器）/ `off`（不碰子代理）。
+- **宿主 API 迁移**（0.5.0）：账本补扫等迁到 `agent/pre-step` + 异步
+  `session.readEvents()`；现代宿主上 `agent/request` 只观察不决策。若宿主把
+  `payload.modelSelection` 冻结，则告警一次并退回 `agent.model.select()` 把抬升排队到下一步。
 
 ## 前置要求
 
-- DeepSeek Harness 桌面版（在 2026-10 的宿主上验证；依赖点见下方「兼容性」）
+- DeepSeek Harness 桌面版 0.2.1 到 0.3.0-rc.5（依赖点见下方「兼容性」；0.5.0 在 rc.5 上验证）
 - Node.js ≥ 20（跑安装脚本与测试用；DSH 自带的 node 也行）
 
 打分模型**可选**：不配 key 时用 `--mode heuristic` 安装，纯启发式也能工作，
@@ -84,7 +102,7 @@ node tools/install.mjs --profile "<…>/profiles/desktop" --force <其余参数�
 
 ## 配置
 
-> 首次点亮「自动」且尚未配置打分 key 时，输入框上方会弹出引导卡：可直接粘贴 key 保存（写入插件配置）、一键切换启发式，或关闭不再提示。
+> 首次点亮「自动」且尚未配置打分 key 时，输入框上方会弹出引导卡：可直接粘贴 key 保存（写入宿主凭据服务，不进插件配置）、一键切换启发式，或关闭不再提示。
 
 安装时写进 profile 的 `cordis.patch.yml`，之后**设置卡上直接改**（无需重启）：
 
@@ -93,10 +111,13 @@ node tools/install.mjs --profile "<…>/profiles/desktop" --force <其余参数�
 | `enabled` | `true` | 总开关 |
 | `autoOn` | `false` | 按钮当前状态（点亮=true） |
 | `mode` | `minimax` | `minimax`（小模型打分）/ `heuristic`（纯启发式） |
-| `minimaxApiKey` | — | 打分端点 key |
+| `minimaxApiKeyEnv` | `MINIMAX_API_KEY` | 打分 key 的凭据引用名（经宿主凭据服务解析；每次打分前现查） |
+| `minimaxApiKey` | — | 兼容用的字面 key 覆盖项（secret 脱敏；推荐用上面的引用） |
 | `minimaxBaseUrl` | — | OpenAI 兼容 chat 端点 |
 | `minimaxModel` | — | 打分模型名（选便宜快的） |
 | `allowToolUpgrade` | `true` | 工具连续性升档开关 |
+| `subagentPolicy` | `cap` | 子代理：`inherit` / `cap`（≤high）/ `off` |
+| `scorerSummary` | 只读 | 宿主推送的评分器状态（tooltip 用，不含密钥） |
 
 仅 yaml 可改：`scoreTimeoutMs`（默认 9000ms，超时回退启发式）、`clampForcedThinkingOff`（默认
 `true`）、`ledgerDir`（默认 `~/.dsh/effort-auto-toggle`）。
@@ -159,13 +180,15 @@ node tools/install.mjs --profile "<profile 目录>" --remove
 ## 测试
 
 ```bash
-npm test          # 77 个用例，零依赖（node --test），无需 npm install
+npm test          # 107 个用例，零依赖（node --test），无需 npm install
 node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEvents 探测完整
 ```
 
 覆盖：passthrough 消毒、手动优先、点亮调度全链路（5 档模型端到端）、工具负载分级升级、
 打分负缓存、能力守卫（无档位模型不调度）、账本 plan 行与跨进程归因、基线差分（回声 vs 手选）、
-`/effort` 命令、价目匹配与费用估算、报表去重、按钮档位显示（含无 sessions 服务的降级）。
+`/effort` 命令、价目匹配与费用估算、报表去重、按钮档位显示（含无 sessions 服务的降级）、
+异步 `readEvents()` 与冻结 selection 回退、回合内粘性、每会话手选优先、凭据解析与轮换、
+上下文信封与低置信向上校准、子代理三策略。
 
 ## 与 dsh-adaptive-effort 的差异
 
@@ -181,20 +204,20 @@ node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEven
 
 ## 兼容性
 
-宿主依赖点（0.4.1 已在 DSH **0.2.2-rc.3**、**0.2.2-rc.5** 与 **0.3.0-rc.2** 的 asar 源码里各复核一遍，三版一致）：
+宿主依赖点（已在 DSH **0.2.2-rc.3**、**0.2.2-rc.5**、**0.3.0-rc.2** 与 **0.3.0-rc.5** 的 asar 源码里复核；0.5.0 于 2026-12-26 对照 rc.5 实机验证）：
 
-**兼容 DSH 0.2.1 到 0.3.0-rc.2**：插件运行时自动探测宿主能力——旧宿主继续走
+**兼容 DSH 0.2.1 到 0.3.0-rc.5**：插件运行时自动探测宿主能力——旧宿主继续走
 `agent/request` 改写路径，新宿主（effort 改走 `agent.model.select()`，`agent/request`
 只读校验）自动切换到 claim-time 决策路径，无需分别安装。
 
 - `session/event`（**账本主写入路径**：宿主一报告 usage 就落账，0.3.4 起不再依赖
   `agent/request` 才能记账）
-- `agent/request` waterfall（prepend 注册；0.2.2+ 宿主上只读，仅用于取 payload 与补扫
-  ——上游标了 `@deprecated`「do not add new listeners」，所以只保留兜底用途）
+- `agent/request` waterfall（prepend 注册；0.2.2+ 宿主上**纯观察**：不 select、不打分、不补扫、不写 plan；
+  rc.5 标了 `@deprecated`「do not add new listeners」，账本补扫已迁到 `agent/pre-step`）
 - `agent/inbox/claimed` 广播（0.2.2+ 宿主的 claim-time 决策窗口）与 `agent.model.select()` API
-- `Session` 事件读取：0.2.2-rc.3 移除了 `Session.events`，0.3.3 起按
-  `snapshotEvents()` → `ownEvents()` → `eventAt()`/`seq` → `events` 四级探测（前三者在
-  rc.3 标了 `@deprecated` 但仍可用；四级的目的是兼容老宿主与未来再变）
+- `Session` 事件读取：`agent/pre-step` 里优先 `await session.readEvents()`（rc.5 的 Promise API）；
+  缺失时回退旧的 `snapshotEvents()` → `ownEvents()` → `eventAt()`/`seq` → `events` 探测。
+  rc.5 已把 `snapshotEvents()` 标成「new calls prohibited」，因此有 `readEvents()` 时绝不调它
 - `llm` 服务 `resolveModelInfo(provider, model)`（0.2.0 档位表来源）。返回里**没有
   `reasoning` 字段**= 该路由没有档位，0.3.5 起记成空档位表并永不调度（0.3.4 之前会冒充
   默认三档下发，撞上适配器的 `UNSUPPORTED_REASONING_EFFORT`）；`INVALID_MODEL_REASONING`
@@ -210,10 +233,13 @@ node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEven
   `configForms` / `remote.settings` 的四个包）
 - `commands` 服务（`/effort` 命令，0.4.0）：`ctx.inject(['commands'])` 拿不到就静默不注册，
   老宿主上插件其余功能照常
-- `agent/pre-step` 钩子（0.4.2 当步升档）：`preStep(target, position)` 里
-  `payload.modelSelection` 与本步 decision 的 `selection` 是同一对象且未冻结，钩子是
-  异步的、早于步骤准备——所以在钩子里等一次档位探测再把 `reasoningEffort` 写回去是安全的。
-  钩子注册用 `{ prepend: true }`，与宿主自己的 `installModelSelection` 同款
+- `agent/pre-step` 钩子（0.4.2 当步升档，0.5.0 成为权威决策点）：`preStep(target, position)` 里
+  `payload.modelSelection` 与本步 decision 的 `selection` 是同一对象，类型标注为 `Readonly`；
+  钩子异步且早于步骤准备，所以可先 `await` 打分/档位探测再写回 `reasoningEffort` 当步生效。
+  0.5.0 不再假设运行时一定未冻结：`Object.isFrozen` 为真时告警一次并退回 `agent.model.select()`
+  把抬升排队到下一步。钩子注册用 `{ prepend: true }`，与宿主 `installModelSelection` 同款
+- `credentials` 服务（0.5.0 打分凭据）：`ctx.credentials.resolve(ref)` 每次操作现查；
+  client 侧 `ctx.remote.credentials.set(ref, value)` 存 key；`role('secret')` 字段由宿主脱敏
 
 **主动放弃的宿主面**：`appendPluginRecord`（会话内自埋点）与 `sessionProjections` 投影注册。
 前者所在的 `@deepseek-ai/dsh-session` 不在 profile 依赖里，local plugin 解析不到；

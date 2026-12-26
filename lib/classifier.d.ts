@@ -24,6 +24,10 @@ export interface ClassifyResult {
     source: 'minimax' | 'heuristic';
     /** Human-readable note (failure reason when falling back). */
     note?: string;
+    /** 0.5.0: high = clear verdict; low = near a tier boundary or no score (rounded up). */
+    confidence?: 'high' | 'low';
+    /** 0.5.0: why a verdict moved up (near-boundary-round-up, no-score-round-up, heavy-keywords-override). */
+    calibration?: string;
 }
 /** Minimal fetch face so tests can inject a stub. */
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
@@ -33,6 +37,8 @@ export interface MinimaxOptions {
     baseUrl: string;
     model: string;
     timeoutMs: number;
+    /** 0.5.0: optional context envelope sent to the scorer instead of the bare message. */
+    envelope?: string;
 }
 /**
  * Extract the first JSON object from a string (scorers sometimes wrap JSON
@@ -62,4 +68,6 @@ export declare function heuristicClassify(text: string, note?: string): Classify
  * @param options - resolved MiniMax settings.
  * @param fetchImpl - fetch to use (injectable for tests).
  */
+/** 0.5.0: build the compact context envelope sent to the scorer. */
+export declare function buildEnvelope(input: { text: string; prevTier?: string; turnEnd?: string; failureCount?: number; pendingTodo?: boolean; assistantDigest?: string }): string;
 export declare function minimaxClassify(text: string, options: MinimaxOptions, fetchImpl?: FetchLike): Promise<ClassifyResult>;

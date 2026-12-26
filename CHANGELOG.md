@@ -1,5 +1,73 @@
 # 变更记录
 
+## 0.5.0 — 2026-12-26
+
+P0 hardening + P1 scheduling-quality batch, verified against DSH **0.3.0-rc.5**.
+
+### P0 — robustness on the current host
+
+- **Ledger catch-up moved out of the deprecated `agent/request` hook** into
+  `agent/pre-step`. Pre-step is async and now awaits the rc.5 promise API
+  `session.readEvents()` first, falling back to the legacy snapshot only where
+  that promise API is absent. `agent/request` on a modern host is observation
+  only: it writes no plan rows, runs no scorer, never selects and never sweeps
+  events. Usage/plan de-duplication is unchanged (`session|turn:step`).
+- **Frozen `modelSelection` guard.** `payload.modelSelection` is typed
+  `Readonly`; the same-step path always depended on the runtime object being
+  unfrozen. `applySelection()` checks `Object.isFrozen`: when frozen, it logs one
+  warning per process and falls back to `agent.model.select()`, queueing the
+  raised effort for the next step instead of failing the step. The plan row's
+  reason says `排队下一步（selection 已冻结）`.
+- **rc.5 contract tests.** Promise `readEvents()` is exercised with a mock whose
+  `snapshotEvents()` throws if touched; the frozen-selection path has its own
+  test. Docs now carry rc.5 anchors (see Compatibility in the READMEs).
+
+### P1 — scheduling quality
+
+- **One scheduler for claim and pre-step.** Both paths call `decideEffort()`
+  (signal boosts → semantic tier → graded tool rungs → subagent policy → real
+  ladder effort). Claim stays synchronous with a provisional heuristic verdict
+  and never blocks on the network; pre-step awaits the authoritative scorer
+  verdict and can raise the **same** step. The old tool-continuity lift applied
+  separately inside `agent/request` was removed so nothing is double-counted.
+- **Turn ratchet / mid-turn stickiness.** Per `(session, turn)` floor: once a
+  turn reaches a rung, no later step in that turn goes below it (previously the
+  `agent/request` path could select a lower effort on every step — measured
+  42/117 turns flapping up and down). The ratchet resets at the next turn, so
+  calm conversation still drops back to low.
+- **Manual picks are respected per session.** A value that differs from the
+  plugin's own last write — a native picker move or `/effort low|high|max` while
+  auto stays on — is remembered per session; claim and pre-step stand aside until
+  auto is toggled off and on again. State is keyed per session, so concurrent
+  subagent sessions cannot clear or read the parent's pick.
+- **Scorer credentials via the host.** New `minimaxApiKeyEnv` (default
+  `MINIMAX_API_KEY`). Every score call resolves the key through
+  `ctx.credentials.resolve(ref)` (falling back to that launch env var); nothing
+  is cached across calls, so a rotated credential reaches the very next score
+  request. The key-tip UI saves the pasted key with
+  `ctx.remote.credentials.set(ref, value)` and never puts it into plugin
+  settings. `minimaxApiKey` remains as a legacy literal override, now
+  `role('secret')` so the settings API redacts it. A missing key degrades to the
+  heuristic with an explicit note (`no scorer key (REF)`) and never calls fetch.
+  The tooltip and `/effort` show `scorer: minimax (credentials:REF)` or
+  `heuristic (no key: REF)`.
+- **Context envelope + confidence calibration.** The scorer receives a compact
+  `[会话上下文]` block ahead of the message: previous tier, how the last turn
+  ended, tool failures in the last 10 minutes, pending-todo hint, and a short
+  assistant digest. A verdict with no numeric score or within 5 points of a tier
+  boundary is low-confidence and rounds **up** (low 32 → high), with source
+  `minimax+calibrated` recorded in the plan row.
+- **Scorer in-flight de-duplication.** Overlapping claim/pre-step work for the
+  same text shares one model call; successes are memoized in the turn-score
+  cache, fallbacks keep their note and 60 s backoff and are never cached as a
+  verdict.
+- **Subagent policy.** New `subagentPolicy: inherit | cap | off` (default `cap`):
+  subagent sessions (session header `origin === 'subagent'` or delegation depth
+  > 0) never rise above `high`; `inherit` runs the same scheduler; `off` leaves
+  them untouched. `/effort status` reports the policy.
+- **Tests**: 107 node --test cases (79 host + 28 client/vendors), zero
+  dependencies. `node tools/check.mjs` stays green.
+
 ## 0.4.2 — 2026-12-15
 
 Second upgrade batch from the rc.5 review: the two items that were blocked on host

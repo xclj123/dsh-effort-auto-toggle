@@ -67,6 +67,8 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
             },
           },
         });
+      if (deps.includes('credentials') && opts.credentials)
+        fn({ credentials: opts.credentials });
       if (deps.includes('settings'))
         fn({
           settings: {
@@ -102,10 +104,23 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
   // dsh 0.2.2-rc.3 Session has no `events` getter — it exposes a snapshot
   // reader instead. The default mock mirrors the CURRENT host; pass
   // `legacySession: true` to exercise the pre-rc.3 array shape.
-  const agentOf = (events = []) => {
+  const agentOf = (events = [], aopts = {}) => {
+    const asyncRead = aopts.promiseEvents === true || opts.promiseEvents === true;
     const session = opts.legacySession
       ? { id: 'sess-1', events }
-      : { id: 'sess-1', seq: events.length, snapshotEvents: () => events, ownEvents: () => events };
+      : asyncRead
+        ? {
+            id: 'sess-1', seq: events.length,
+            // rc.5 promise API; snapshotEvents is forbidden for new calls.
+            readEvents: () => Promise.resolve(events),
+            snapshotEvents: () => { logs.warn.push('snapshotEvents must not be called when readEvents() exists'); return []; },
+            ownEvents: () => events,
+            header: aopts.subagent ? { id: 'sess-1', origin: 'subagent', delegationDepth: 1 } : { id: 'sess-1' },
+          }
+        : {
+            id: 'sess-1', seq: events.length, snapshotEvents: () => events, ownEvents: () => events,
+            header: aopts.subagent ? { id: 'sess-1', origin: 'subagent', delegationDepth: 1 } : { id: 'sess-1' },
+          };
     return { session, ...(modelApi ? { model: modelApi } : {}) };
   };
   const request = (seed, events = [], turn = 1, step = 1) =>
@@ -113,15 +128,19 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
       { turn, step, agent: agentOf(events) },
       async () => ({ provider: 'bigmodel', model: 'glm-5.3-' + efforts.length + '-step', ...seed }),
     );
-  const claim = (text, turn = 1) =>
-    handlers.get('agent/inbox/claimed').cb({ message: { role: 'user', content: [{ type: 'text', text }] }, turn, agent: agentOf() });
+  const claim = (text, turn = 1, aopts = {}) =>
+    handlers.get('agent/inbox/claimed').cb({ message: { role: 'user', content: [{ type: 'text', text }] }, turn, agent: agentOf([], aopts) });
   const broadcast = (session, event) => handlers.get('session/event').cb(session, event);
   // 0.4.2: the host runs `agent/pre-step` before every step and reads the step's
   // selection straight off the payload, so the harness must expose the same
   // object the plugin is allowed to mutate.
-  const preStep = async (events = [], turn = 1, step = 2) => {
-    const agent = agentOf(events);
-    const payload = { agent, messages: [], turn, step, signal: { aborted: false }, modelSelection: { ...selection } };
+  const preStep = async (events = [], turn = 1, step = 2, popts = {}) => {
+    const agent = agentOf(events, popts);
+    // The real host hands pre-step the step's OWN selection object and reads the
+    // same reference afterwards. `frozenSelection` simulates a host that made
+    // Readonly<> a runtime freeze.
+    const stepSelection = popts.frozenSelection ? Object.freeze({ ...selection }) : selection;
+    const payload = { agent, messages: [], turn, step, signal: { aborted: false }, modelSelection: stepSelection };
     const handler = handlers.get('agent/pre-step');
     if (!handler) throw new Error('agent/pre-step is not registered');
     const decision = await handler.cb(payload, async () => ({ kind: 'enter', messages: [] }));
@@ -361,14 +380,14 @@ test('modern claimed: a simple message selects low at claim time; the request st
   } finally { h.cleanup(); }
 });
 
-test('modern request: an unclaimed turn queues the desired effort for the next step and never rewrites this one', async () => {
+test('0.5.0 modern request is observation-only: it never selects, scores or rewrites the wire', async () => {
   const h = harness({}, undefined, { modern: true });
   try {
     h.arm(true);
     const sel = { ...h.selection }; // adapter default max
-    const out = await h.request({ reasoningEffort: 'max' }, [userMsg('hi')]); // desired low, wire max
+    const out = await h.request({ reasoningEffort: 'max' }, [userMsg('hi')]);
     loopValidate(out, sel);
-    assert.ok(h.selectCalls.some((s) => s.reasoningEffort === 'low'), 'the desired effort must be queued via select()');
+    assert.equal(h.selectCalls.length, 0, 'the deprecated request hook must not queue selections any more');
   } finally { h.cleanup(); }
 });
 
@@ -400,11 +419,13 @@ test('modern disarm: the first passthrough after going dark restores the pre-aut
   const h = harness({}, undefined, { modern: true });
   try {
     h.arm(true);
-    await h.request({ reasoningEffort: 'max' }, [userMsg('hi')]); // arms; pre-auto wire was max; queues low
+    await h.request({ reasoningEffort: 'max' }, [userMsg('hi')]); // observes: pre-auto wire was max
+    await h.claim('hi'); // auto selects low for this turn
+    assert.equal(h.selection.reasoningEffort, 'low');
     const armedCalls = h.selectCalls.length;
     h.arm(false);
-    const sel = { ...h.selection }; // low (our queued select)
-    const out = await h.request({ reasoningEffort: 'low' }); // passthrough
+    const sel = { ...h.selection }; // low (our select)
+    const out = await h.request({ reasoningEffort: 'low' }); // passthrough at the wire the host holds
     loopValidate(out, sel);
     assert.ok(h.selectCalls.slice(armedCalls).some((s) => s.reasoningEffort === 'max'), 'disarm must restore the pre-auto manual effort');
   } finally { h.cleanup(); }
@@ -505,9 +526,9 @@ test('0.3.3 readEvents: a rc.3 session without `events` still feeds the ledger',
     // Step 1 plans and queues its decision; step 2 then ingests step 1's usage
     // row out of the event log. If readEvents() came back empty the ingest would
     // fall through to the recentUsage fallback and stamp `unknown`.
-    await h.request({ reasoningEffort: AUTO }, [userMsg('你好')], 1, 1);
+    await h.preStep([userMsg('你好')], 1, 1);
     const events = [userMsg('你好'), usageEvent(1, 1, 5000, 120)];
-    await h.request({ reasoningEffort: AUTO }, events, 1, 2);
+    await h.preStep(events, 1, 2);
     await new Promise((r) => setTimeout(r, 40));
     const { readdirSync, readFileSync } = await import('node:fs');
     const names = readdirSync(h.dir).filter((name) => name.startsWith('ledger-'));
@@ -523,8 +544,8 @@ test('0.3.3 readEvents: the legacy `session.events` array still works', async ()
   const h = harness({}, undefined, { legacySession: true });
   try {
     h.arm(true);
-    await h.request({ reasoningEffort: AUTO }, [userMsg('你好')], 1, 1);
-    await h.request({ reasoningEffort: AUTO }, [userMsg('你好'), usageEvent(1, 1, 5000, 120)], 1, 2);
+    await h.preStep([userMsg('你好')], 1, 1);
+    await h.preStep([userMsg('你好'), usageEvent(1, 1, 5000, 120)], 1, 2);
     await new Promise((r) => setTimeout(r, 40));
     const { readdirSync, readFileSync } = await import('node:fs');
     const names = readdirSync(h.dir).filter((name) => name.startsWith('ledger-'));
@@ -587,8 +608,8 @@ test('0.3.3 cache accounting: prompt-cache tokens are recorded alongside the unc
         message: { source: { provider: 'bigmodel', model: 'glm-5.3-3-step' } },
       },
     };
-    await h.request({ reasoningEffort: AUTO }, [userMsg('你好')], 1, 1);
-    await h.request({ reasoningEffort: AUTO }, [userMsg('你好'), cached], 1, 2);
+    await h.preStep([userMsg('你好')], 1, 2);
+    await h.preStep([userMsg('你好'), cached], 1, 2);
     await new Promise((r) => setTimeout(r, 40));
     const { readdirSync, readFileSync } = await import('node:fs');
     const names = readdirSync(h.dir).filter((name) => name.startsWith('ledger-'));
@@ -1104,4 +1125,229 @@ test('0.4.0 report: unpriced steps are counted, priced steps add up, prices neve
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+
+// ===========================================================================
+// 0.4.3 + 0.5.0 — P0 hardening and P1 quality upgrades.
+// ===========================================================================
+
+test('0.5.0 rc.5 promise readEvents(): pre-step awaits it and never calls snapshotEvents', async () => {
+  const h = harness({}, undefined, { modern: true, promiseEvents: true });
+  try {
+    h.arm(true);
+    await h.preStep([userMsg('你好')], 1, 1);
+    await h.preStep([userMsg('你好'), usageEvent(1, 1, 5000, 120)], 1, 2);
+    await new Promise((r) => setTimeout(r, 40));
+    const rows = await ledgerRecords(h.dir);
+    assert.equal(rows.length, 1, 'usage row caught up through readEvents()');
+    assert.equal(rows[0].inputTokens, 5000);
+    assert.notEqual(rows[0].classifierSource, 'unknown');
+    assert.ok(!h.logs.warn.some((l) => l.includes('snapshotEvents must not')), 'snapshotEvents is forbidden when readEvents() exists');
+  } finally { h.cleanup(); }
+});
+
+test('0.4.3 frozen selection: the step keeps its wire level and the raised level is queued for the next step', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    h.claim('看看这个函数');
+    assert.equal(h.selection.reasoningEffort, 'low');
+    const first = await h.preStep(toolHeavy('看看这个函数'), 1, 2, { frozenSelection: true });
+    assert.equal(first.effort, 'low', 'the frozen payload cannot be rewritten for this step');
+    assert.equal(h.selection.reasoningEffort, 'high', 'agent.model.select() queued the raised level for the next step');
+    assert.ok(h.logs.warn.some((l) => l.includes('frozen')), 'a freeze is warned about exactly once per process');
+    const second = await h.preStep(toolHeavy('看看这个函数'), 1, 3);
+    assert.equal(second.effort, 'high', 'the queued level is what the next step is sent with');
+    assert.ok(!h.logs.warn.some((l) => l.includes('claim error') || l.includes('pre-step error')));
+  } finally { h.cleanup(); }
+});
+
+test('0.5.0 turn ratchet: once raised mid-turn, a simpler step stays at the high-water rung; next turn may drop', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    h.claim('看看这个函数', 1);
+    assert.equal(h.selection.reasoningEffort, 'low');
+    const raised = await h.preStep(toolHeavy('看看这个函数'), 1, 2);
+    assert.equal(raised.effort, 'high');
+    const held = await h.preStep([userMsg('看看这个函数')], 1, 3);
+    assert.equal(held.effort, 'high', 'a simpler step inside the same turn must not undo the raise');
+    const plans = (await ledgerRows(h.dir)).filter((row) => row.kind === 'plan');
+    const last = plans[plans.length - 1];
+    assert.match(last.reason, /回合内粘性保持 high/);
+    h.claim('看看这个函数', 2);
+    assert.equal(h.selection.reasoningEffort, 'low', 'the ratchet is per turn, not permanent');
+  } finally { h.cleanup(); }
+});
+
+test('0.5.0 manual pick: the scheduler stands aside for the session until auto is toggled off and on', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    h.claim('hi', 1);
+    assert.equal(h.selection.reasoningEffort, 'low');
+    h.selection.reasoningEffort = 'max'; // the user moves the native picker
+    const before = h.selectCalls.length;
+    h.claim('帮我重构这个模块的架构：\n```\ncode\n```\n看看', 2);
+    assert.equal(h.selection.reasoningEffort, 'max', 'a manual pick must survive a heavy message');
+    assert.equal(h.selectCalls.length, before, 'no select was issued over the user pick');
+    const heavy = await h.preStep(toolHeavy('hi'), 2, 2);
+    assert.equal(heavy.effort, 'max', 'heavy tools do not override the user either');
+    h.claim('hi', 3);
+    assert.equal(h.selection.reasoningEffort, 'max', 'the manual pick spans turns');
+    h.arm(false);
+    await h.preStep([userMsg('hi')], 3, 2);
+    h.arm(true);
+    h.claim('hi', 4);
+    assert.equal(h.selection.reasoningEffort, 'low', 'off -> on is a fresh arming edge: automatic scheduling resumes');
+  } finally { h.cleanup(); }
+});
+
+test('0.5.0 /effort manual pick is remembered by the scheduler', async () => {
+  const h = harness({}, undefined, { modern: true });
+  try {
+    h.arm(true);
+    h.claim('hi', 1);
+    assert.equal(h.selection.reasoningEffort, 'low');
+    const def = h.commands.get('effort');
+    // Drive /effort against the harness's live selection, like the real agent.model.
+    const liveAgent = { session: { id: 'sess-1' }, model: { current: () => ({ ...h.selection }), select: (next) => { Object.assign(h.selection, next); } } };
+    const result = await def.handler({ agent: liveAgent, rawInput: 'max' });
+    assert.equal(result.kind, 'success');
+    assert.equal(h.selection.reasoningEffort, 'max');
+    const before = h.selectCalls.length;
+    h.claim('帮我设计一套完整的缓存架构，要求并发安全并写测试', 2);
+    assert.equal(h.selectCalls.length, before, 'the scheduler stands aside after /effort max while auto stays on');
+    assert.equal(h.selection.reasoningEffort, 'max');
+  } finally { h.cleanup(); }
+});
+
+test('0.5.0 subagent policy cap (default): a subagent never goes above high; inherit keeps max; off leaves it alone', async () => {
+  const HEAVY = '帮我设计一套完整的缓存架构，要求并发安全并写测试';
+  const capped = harness({ subagentPolicy: 'cap' }, undefined, { modern: true });
+  try {
+    capped.arm(true);
+    capped.claim(HEAVY, 1, { subagent: true });
+    assert.equal(capped.selection.reasoningEffort, 'high', 'cap clamps max -> high');
+    const plans = (await ledgerRows(capped.dir)).filter((row) => row.kind === 'plan');
+    assert.match(plans[0].reason, /子代理封顶 high/);
+  } finally { capped.cleanup(); }
+  const inherited = harness({ subagentPolicy: 'inherit' }, undefined, { modern: true });
+  try {
+    inherited.arm(true);
+    inherited.claim(HEAVY, 1, { subagent: true });
+    assert.equal(inherited.selection.reasoningEffort, 'max');
+  } finally { inherited.cleanup(); }
+  const off = harness({ subagentPolicy: 'off' }, undefined, { modern: true });
+  try {
+    off.arm(true);
+    off.claim(HEAVY, 1, { subagent: true });
+    assert.equal(off.selectCalls.length, 0, 'off leaves the subagent untouched');
+    assert.equal(off.selection.reasoningEffort, 'max');
+    off.claim('hi', 2); // a primary session still gets scheduled
+    assert.equal(off.selection.reasoningEffort, 'low');
+  } finally { off.cleanup(); }
+});
+
+test('0.5.0 scorer key comes from the host credentials service per call, rotates, and never enters settings', async () => {
+  const realFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '{"tier":"max","score":88}' } }] }) };
+  };
+  let secret = 'sk-first-from-store';
+  const resolveCalls = [];
+  const credentials = { resolve: async (ref) => { resolveCalls.push(ref); return ref === 'ALT_SCORER_KEY' ? { value: secret, source: 'store' } : undefined; } };
+  const h = harness({ mode: 'minimax', minimaxApiKey: '', minimaxApiKeyEnv: 'ALT_SCORER_KEY', minimaxBaseUrl: 'https://stub.invalid/v1', minimaxModel: 'stub-scorer' }, undefined, { modern: true, credentials });
+  try {
+    h.arm(true);
+    h.claim('你好', 1);
+    assert.equal(h.selection.reasoningEffort, 'low', 'claim stays synchronous on its provisional heuristic verdict');
+    assert.equal(resolveCalls.length, 0, 'claim does not wait for credentials');
+    const first = await h.preStep([userMsg('你好')], 1, 2);
+    assert.equal(first.effort, 'max', 'the awaited scorer verdict upgrades this very step');
+    assert.equal(h.selection.reasoningEffort, 'max');
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, 'https://stub.invalid/v1/chat/completions');
+    assert.equal(fetchCalls[0].init.headers.authorization, 'Bearer sk-first-from-store');
+    assert.ok(resolveCalls.every((r) => r === 'ALT_SCORER_KEY'), 'resolved by the configured reference name');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.store.scorerSummary, 'minimax (credentials:ALT_SCORER_KEY)');
+    assert.ok(!JSON.stringify(h.store).includes('sk-first-from-store'), 'the secret never lands in plugin settings');
+    secret = 'sk-rotated-from-store';
+    h.claim('下一个问题', 2);
+    await h.preStep([userMsg('下一个问题')], 2, 2);
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[1].init.headers.authorization, 'Bearer sk-rotated-from-store', 'a rotated credential reaches the very next score call');
+    assert.ok(!JSON.stringify(h.store).includes('sk-rotated-from-store'));
+  } finally { globalThis.fetch = realFetch; h.cleanup(); }
+});
+
+test('0.5.0 envelope + calibration: scorer sees session context; a near-boundary low(32) rounds UP to high', async () => {
+  const realFetch = globalThis.fetch;
+  const fetchCalls = [];
+  globalThis.fetch = async (url, init) => {
+    fetchCalls.push({ url, init });
+    return { ok: true, json: async () => ({ choices: [{ message: { content: '{"tier":"low","score":32}' } }] }) };
+  };
+  const h = harness({ mode: 'minimax', minimaxApiKey: 'sk-legacy-literal', minimaxApiKeyEnv: 'SHOULD_NOT_BE_USED', minimaxBaseUrl: 'https://stub.invalid/v1', minimaxModel: 'stub-scorer' }, undefined, { modern: true });
+  try {
+    h.arm(true);
+    const text = '总结一下这个函数';
+    h.claim(text, 1);
+    assert.equal(h.selection.reasoningEffort, 'low');
+    const events = [
+      userMsg(text),
+      { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已完成大部分修改，还剩测试没跑。' }] } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'max-tokens' } } },
+    ];
+    const result = await h.preStep(events, 1, 2);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].init.headers.authorization, 'Bearer sk-legacy-literal');
+    const body = JSON.parse(fetchCalls[0].init.body);
+    const sent = body.messages[1].content;
+    assert.match(sent, /\[会话上下文\]/);
+    assert.match(sent, /上一轮档位: low/);
+    assert.match(sent, /上一轮收尾: max-tokens/);
+    assert.match(sent, /有未完成待办: 是/);
+    assert.match(sent, /最近助手摘要: 已完成大部分修改，还剩测试没跑。/);
+    assert.equal(result.effort, 'high', 'calibration: low with score 32 is within 5 of the boundary and rounds UP to high');
+    const plans = (await ledgerRows(h.dir)).filter((row) => row.kind === 'plan');
+    assert.equal(plans[plans.length - 1].classifierSource, 'minimax+calibrated');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.store.scorerSummary, 'minimax (settings.minimaxApiKey)');
+    assert.ok(!h.store.scorerSummary.includes('sk-legacy-literal'), 'the summary names the source, never the key');
+  } finally { globalThis.fetch = realFetch; h.cleanup(); }
+});
+
+test('0.5.0 scorer with no resolvable key: says so, falls back to heuristic, never calls fetch', async () => {
+  const realFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error('fetch must not be called without a key'); };
+  const credentials = { resolve: async () => undefined };
+  const h = harness({ mode: 'minimax', minimaxApiKey: '', minimaxApiKeyEnv: 'REF_MISSING', minimaxBaseUrl: 'https://stub.invalid/v1' }, undefined, { modern: true, credentials });
+  try {
+    h.arm(true);
+    h.claim('hi', 1);
+    const result = await h.preStep([userMsg('hi')], 1, 2);
+    assert.equal(result.effort, 'low');
+    assert.equal(fetchCalls, 0, 'the classifier env fallback must not bypass the configured reference');
+    assert.ok(h.logs.warn.some((l) => l.includes('no scorer key (REF_MISSING)')), 'the fallback reason is logged');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.store.scorerSummary, 'heuristic (no key: REF_MISSING)');
+  } finally { globalThis.fetch = realFetch; h.cleanup(); }
+});
+
+test('0.5.0 /effort status reports scorer state and subagent policy', async () => {
+  const h = harness({ mode: 'minimax', minimaxApiKeyEnv: 'REF_MISSING' }, undefined, { modern: true, credentials: { resolve: async () => undefined } });
+  try {
+    h.arm(true);
+    const result = await h.commands.get('effort').handler({ agent: cmdAgent(), rawInput: 'status --json' });
+    assert.equal(result.kind, 'success');
+    const parsed = JSON.parse(result.text);
+    assert.equal(parsed.scorer, 'heuristic (no key: REF_MISSING)');
+    assert.equal(parsed.subagentPolicy, 'cap');
+  } finally { h.cleanup(); }
 });

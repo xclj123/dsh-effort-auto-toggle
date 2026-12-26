@@ -53,8 +53,17 @@ export interface AdaptiveEffortConfig {
     autoOn: boolean;
     /** Scorer backend: `minimax` (LLM) or `heuristic` (zero-dependency). */
     mode: 'minimax' | 'heuristic';
-    /** Scorer API key (any OpenAI-compatible chat endpoint). */
+    /**
+     * Legacy literal scorer key override (any OpenAI-compatible chat endpoint).
+     * Marked `role('secret')`: the settings API redacts it. Prefer
+     * `minimaxApiKeyEnv` resolved through the host credentials service.
+     */
     minimaxApiKey: string;
+    /**
+     * Credential reference resolved through the host credentials service on
+     * every score call (empty = disabled). Default `MINIMAX_API_KEY`.
+     */
+    minimaxApiKeyEnv: string;
     /** Scorer endpoint (chat-completions base URL). */
     minimaxBaseUrl: string;
     /** Scorer model (any fast model; thinking is disabled on the call). */
@@ -75,6 +84,16 @@ export interface AdaptiveEffortConfig {
      * the same settings save as `statsSummary` and shown in the button tooltip.
      */
     lastDecision: string;
+    /**
+     * Read-only scorer state pushed by the host (`minimax (credentials:REF)` or
+     * `heuristic (no key: REF)`), shown in the tooltip; never the secret.
+     */
+    scorerSummary: string;
+    /**
+     * Subagent sessions: `inherit` same scheduler, `cap` never above high,
+     * `off` leave the subagent's own effort untouched.
+     */
+    subagentPolicy: 'inherit' | 'cap' | 'off';
 }
 /** Composition-entry schema (cordis.yml `config:` of the plugin row). */
 export declare const Config: z<AdaptiveEffortConfig>;

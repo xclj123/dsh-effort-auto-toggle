@@ -75,10 +75,38 @@ passthrough path, killing that class of errors at the root.
   peak/off-peak schedule). A model outside the catalog is reported as
   "unpriced" rather than guessed; `<ledger dir>/prices.json` adds your own
   rates.
+- **Scorer key in the host credential store** (0.5.0): the key-tip saves a
+  pasted key through `remote.credentials.set(ref, value)`; every score call
+  resolves it via `ctx.credentials.resolve(minimaxApiKeyEnv)` (default
+  `MINIMAX_API_KEY`) and nothing is cached across calls, so rotations take
+  effect immediately. The secret never enters plugin settings, ledger rows or
+  logs. `minimaxApiKey` stays as a legacy literal override marked
+  `role('secret')` (redacted by the settings API). A missing key falls back to
+  the heuristic with an explicit `no scorer key (REF)` note and never calls
+  fetch. The tooltip and `/effort status` report the honest scorer state.
+- **Context envelope + confidence calibration** (0.5.0): the scorer receives a
+  compact `[会话上下文]` block before the message — previous tier, how the last
+  turn ended, tool failures in the last 10 minutes, a pending-todo hint and a
+  short assistant digest. A verdict with no numeric score, or within 5 points of
+  a tier boundary, is low-confidence and rounds **up** (low 32 → high), recorded
+  as `minimax+calibrated`.
+- **Mid-turn stickiness / turn ratchet** (0.5.0): once a turn reaches a rung it
+  never drops below it inside that turn; the next turn starts fresh and may fall
+  back. Native manual picks and `/effort low|high|max` while auto stays on are
+  respected per session — the scheduler stands aside until auto is toggled off
+  and on again. State is keyed per session, so subagents cannot read or clear
+  the parent's pick.
+- **Subagent policy** (0.5.0): `subagentPolicy` = `cap` (default: never above
+  high) / `inherit` (same scheduler) / `off` (untouched).
+- **Host API migration** (0.5.0): ledger catch-up moved to `agent/pre-step` and
+  awaits the promise-based `session.readEvents()`; on a modern host
+  `agent/request` is observation only. If `payload.modelSelection` is frozen,
+  the plugin warns once and queues the raised effort through
+  `agent.model.select()` for the next step.
 
 ## Requirements
 
-- DeepSeek Harness desktop 0.2.1 through **0.3.0-rc.2** (anchor list under
+- DeepSeek Harness desktop 0.2.1 through **0.3.0-rc.5** (anchor list under
   "Compatibility")
 - Node.js >= 20 (for the installer and tests; the DSH-bundled node works)
 
@@ -111,7 +139,7 @@ Cross-platform: profiles are auto-discovered under `~/.dsh/profiles/` via
 
 ## Configuration
 
-> On first arming with no scorer key configured, a popover above the composer toggle lets the user paste a key (saved straight into plugin settings), switch to the keyless heuristic mode, or dismiss.
+> On first arming with no scorer key configured, a popover above the composer toggle lets the user paste a key (saved into the host credential store, not plugin settings), switch to the keyless heuristic mode, or dismiss.
 
 Written into the profile's `cordis.patch.yml` at install time; afterwards
 editable on the settings card (no restart needed):
@@ -121,10 +149,13 @@ editable on the settings card (no restart needed):
 | `enabled` | `true` | master switch |
 | `autoOn` | `false` | current button state (lit = true) |
 | `mode` | `minimax` | `minimax` (LLM scorer) / `heuristic` |
-| `minimaxApiKey` | — | scorer endpoint key |
+| `minimaxApiKeyEnv` | `MINIMAX_API_KEY` | credential reference resolved through the host credentials service on every score call |
+| `minimaxApiKey` | — | legacy literal override, `role('secret')` (redacted); prefer the reference above |
 | `minimaxBaseUrl` | — | OpenAI-compatible chat base URL |
 | `minimaxModel` | — | scorer model (pick something cheap and fast) |
 | `allowToolUpgrade` | `true` | continuity upgrade switch |
+| `subagentPolicy` | `cap` | subagents: `inherit` / `cap` (≤ high) / `off` |
+| `scorerSummary` | read-only | host-pushed scorer state for the tooltip; never contains a key |
 
 YAML-only fields: `scoreTimeoutMs` (default 9000ms), `clampForcedThinkingOff`
 (default true), `ledgerDir` (default `~/.dsh/effort-auto-toggle`).
@@ -192,7 +223,7 @@ restart DSH.
 ## Tests
 
 ```bash
-npm test              # 77 cases, zero-dependency (node --test), no npm install
+npm test              # 107 cases, zero-dependency (node --test), no npm install
 node tools/check.mjs  # self-check: d.ts vs exports, packed files, readEvents probe
 ```
 
@@ -201,7 +232,10 @@ Covers: passthrough sanitisation, manual wins, full armed scheduling on a
 (a model with no dial is never scheduled), ledger plan rows and cross-process
 attribution, the baseline diff (echo vs hand pick), the `/effort` command,
 price matching and cost estimates, report de-duplication, button tier labels
-(incl. degradation without a sessions service).
+(incl. degradation without a sessions service), async `readEvents()` and the
+frozen-selection fallback, the per-turn ratchet, per-session manual picks,
+credential resolution and rotation, the context envelope with upward
+calibration, and the three subagent policies.
 
 ## Differences vs dsh-adaptive-effort
 
@@ -217,9 +251,9 @@ price matching and cost estimates, report de-duplication, button tier labels
 
 ## Compatibility
 
-Host anchor points (verified against the DSH 0.2.2-rc.3, 0.2.2-rc.5 **and** 0.3.0-rc.2 asar; all three agree):
+Host anchor points (verified against the DSH 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-rc.2 and 0.3.0-rc.5 asar; 0.5.0 audited and exercised live against rc.5 on 2026-12-26):
 
-**DSH 0.2.1 through 0.3.0-rc.2**: the plugin
+**DSH 0.2.1 through 0.3.0-rc.5**: the plugin
 probes the host at runtime — legacy hosts keep the `agent/request` rewrite path,
 modern hosts (where effort rides `agent.model.select()` and `agent/request` is
 validated read-only) switch to the claim-time decision path automatically.
@@ -227,9 +261,10 @@ validated read-only) switch to the claim-time decision path automatically.
 - `agent/inbox/claimed` broadcast (the claim-time decision window on 0.2.2+ hosts) and the `agent.model.select()` API
 - `session/event` (**the ledger's primary write path**: a usage row is written as
   soon as the host reports it, no longer requiring `agent/request` — 0.3.4)
-- `agent/request` waterfall (registered with prepend; read-only on 0.2.2+ hosts,
-  kept only as a catch-up sweep — upstream marks it `@deprecated`, "do not add
-  new listeners")
+- `agent/request` waterfall (registered with prepend; on 0.2.2+ hosts it is
+  observation only: no select, no scoring, no catch-up, no plan rows. rc.5
+  marks it `@deprecated` "do not add new listeners"; ledger catch-up moved to
+  `agent/pre-step`)
 - `llm` service `resolveModelInfo(provider, model)` — the 0.2.0 ladder source. Info with
   **no `reasoning` block** means "this route has no dial": 0.3.5+ remembers an empty ladder
   and never schedules against it (before 0.3.5 it pretended the default three levels and
@@ -239,8 +274,11 @@ validated read-only) switch to the claim-time decision path automatically.
   no longer calls `describe()`: the volatile fields handed over at assembly are live
   `{get()}` refs, so 0.3.5+ reads them directly instead of re-enumerating the form on
   every request
-- `Session` event reads: 0.2.2-rc.3 dropped `Session.events`, so 0.3.3+ probes
-  `snapshotEvents()` → `ownEvents()` → `eventAt()`/`seq` → `events`
+- `Session` event reads: inside `agent/pre-step` the plugin first awaits the
+  promise API `session.readEvents()` (rc.5); only when it is absent does it fall
+  back to `snapshotEvents()` → `ownEvents()` → `eventAt()`/`seq` → `events`.
+  rc.5 marks `snapshotEvents()` as "new calls prohibited", so it is never called
+  while `readEvents()` exists
 - client side: `conversation.input.right` slot, `modelSelection` session
   projection, `configForms`, `sessions` service (captured via nested
   `ctx.inject`)
@@ -249,6 +287,17 @@ validated read-only) switch to the claim-time decision path automatically.
 - `commands` service (the `/effort` command, 0.4.0): registered through
   `ctx.inject(['commands'])`; a host without the service simply never sees the
   command, everything else keeps working
+- `agent/pre-step` hook (0.4.2 same-step upgrade; 0.5.0 authoritative decision
+  point): `preStep(target, position)` hands the plugin `payload.modelSelection`,
+  the same object as this step's decision selection, typed `Readonly`. The hook
+  is async and runs before step preparation, so it may `await` a ladder probe or
+  the scorer and write `reasoningEffort` back for same-step effect. Since 0.5.0
+  it no longer assumes the runtime object is unfrozen: when `Object.isFrozen` is
+  true it warns once and falls back to `agent.model.select()`, queueing the
+  raise for the next step. Registered with `{ prepend: true }`
+- `credentials` service (0.5.0 scorer key): `ctx.credentials.resolve(ref)` on
+  every operation; client-side `ctx.remote.credentials.set(ref, value)` stores
+  the key; `role('secret')` fields are redacted by the host settings API
 
 **Deliberately not used**: `appendPluginRecord` (in-session plugin records) and
 `sessionProjections` registration. The former lives in
