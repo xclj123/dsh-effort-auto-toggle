@@ -59,8 +59,8 @@ export interface LedgerRecord {
 }
 /** Default ledger root. */
 export declare function defaultLedgerDir(): string;
-/** Test seam: mark every ledger disposed so queued appends skip the write. */
-export declare function __disposeLedgers(): void;
+/** Test seam: dispose every live ledger and resolve once its write queue has drained. */
+export declare function __disposeLedgers(): Promise<void>;
 /**
  * Append-only ledger sink. Best-effort: write failures are swallowed by the
  * caller-facing `append` (returns success) — accounting must never break the

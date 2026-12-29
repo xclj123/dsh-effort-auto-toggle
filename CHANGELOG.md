@@ -28,17 +28,19 @@ while auditing the new host. No scheduling-behaviour changes.
   `configForms`; the `conversation.input.right` slot, `modelSelection`
   projection and `sessions.binding`.
 - **Hardened: a throwing credential service can no longer stall a step.** Both
-  `resolveScorerKey()` (host `credentials.resolve`) and the new
-  `readEventsSafely()` wrapper (host `session.readEvents`) now catch synchronous
-  throws and rejected promises alike and degrade to the documented fallback
-  (launch env / legacy snapshot probe) instead of letting the rejection escape
-  into `agent/pre-step`.
+  `resolveScorerKey()` (host `credentials.resolve`) and `readEventsAsync()`
+  (host `session.readEvents`) now catch synchronous throws and rejected promises
+  alike and degrade to the documented fallback (launch env / legacy snapshot
+  probe) instead of letting the rejection escape into `agent/pre-step`.
 - **Tests:** new `test/compat.test.mjs` pins the `engines.dsh` range against the
   prerelease range table (0.4.0-rc.1 admits; 0.5.0 does not; 0.3.0-rc.5 still
   admits), and host tests cover a credential service whose `resolve` throws
-  synchronously and one that rejects a promise. 113 cases total (three in the new
-  compat file), zero
-  dependencies.
+  synchronously and one that rejects a promise. 114 cases total (three in the
+  new compat file), zero dependencies. The harness now drains fire-and-forget
+  ledger writes through a `__disposeLedgers()` test seam before deleting its
+  temp directory (a Windows `rmSync` racing `appendFile` fails with ENOTEMPTY).
+  CI drops `setup-node`'s `npm` cache, which failed every run at setup because
+  the repo ships no lockfile.
 - **Docs:** both READMEs now state the tested range through 0.4.0-rc.1 and
   explain the exact-version exemption rule.
 

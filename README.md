@@ -180,7 +180,7 @@ node tools/install.mjs --profile "<profile 目录>" --remove
 ## 测试
 
 ```bash
-npm test          # 113 个用例，零依赖（node --test），无需 npm install
+npm test          # 114 个用例，零依赖（node --test），无需 npm install
 node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEvents 探测完整
 ```
 

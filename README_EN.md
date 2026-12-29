@@ -224,7 +224,7 @@ restart DSH.
 ## Tests
 
 ```bash
-npm test              # 113 cases, zero-dependency (node --test), no npm install
+npm test              # 114 cases, zero-dependency (node --test), no npm install
 node tools/check.mjs  # self-check: d.ts vs exports, packed files, readEvents probe
 ```
 

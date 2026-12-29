@@ -153,11 +153,14 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
   // 0.2.7: the toggle's source of truth is back to the settings value (the
   // client writes through the remote.settings RPC); arm() flips the store.
   const arm = (on) => { store.autoOn = on; };
-  // 0.5.1: the ledger appends fire-and-forget, so on Windows a plain rmSync can
-  // race an in-flight appendFile and fail with ENOTEMPTY. Dispose the ledgers
-  // first (queued appends become no-ops and stop recreating the directory),
-  // then remove with a short retry window for any write already in flight.
-  const cleanup = () => { __disposeLedgers(); rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 }); };
+  // 0.5.1: ledger appends are fire-and-forget. On Windows rmSync fails with
+  // ENOTEMPTY while an appendFile handle is still open, and its blocking retry
+  // loop would prevent that append from ever completing. So dispose, wait for
+  // the queue to drain (handles closed), then remove. Sync tests call this
+  // without awaiting; the removal still happens once the queue settles.
+  const cleanup = () => __disposeLedgers()
+    .then(() => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 }))
+    .catch(() => {});
   return { dir, logs, request, claim, store, broadcast, preStep, selection, selectCalls, commands, arm, cleanup };
 }
 
@@ -1132,7 +1135,7 @@ test('0.4.0 report: unpriced steps are counted, priced steps add up, prices neve
     const raw = await ledger.read('s');
     assert.equal(raw.some((row) => 'cost' in row || 'price' in row), false, 'a price correction must re-price history');
   } finally {
-    __disposeLedgers();
+    await __disposeLedgers();
     rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
   }
 });
@@ -1396,4 +1399,20 @@ test('0.5.1 a rejected credentials.resolve() promise is contained and falls back
     assert.equal(result.decision.kind, 'enter');
     assert.ok(typeof result.effort === 'string' && result.effort.length > 0);
   } finally { h.cleanup(); }
+});
+
+test('0.5.1 __disposeLedgers drains in-flight appends, then later appends are no-ops', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'effort-toggle-drain-'));
+  try {
+    const ledger = new Ledger(dir);
+    const base = { ts: '2026-11-26T02:00:00Z', sessionId: 'drain', turn: 1, step: 1, model: 'glm-5', provider: 'bigmodel', tier: 'high', effort: 'high', reason: 'r', classifierSource: 'heuristic', classifierScore: 10, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const writes = [];
+    for (let i = 1; i <= 12; i += 1) writes.push(ledger.append({ ...base, step: i }));
+    await __disposeLedgers();
+    const rows = await ledger.read('drain');
+    assert.equal(rows.length, 12, 'every append queued before disposal landed on disk');
+    const late = await ledger.append({ ...base, step: 99 });
+    assert.equal(late, false, 'an append queued after disposal is a no-op');
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 }); }
 });
