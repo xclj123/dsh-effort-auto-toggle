@@ -153,7 +153,10 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
   // 0.2.7: the toggle's source of truth is back to the settings value (the
   // client writes through the remote.settings RPC); arm() flips the store.
   const arm = (on) => { store.autoOn = on; };
-  return { dir, logs, request, claim, store, broadcast, preStep, selection, selectCalls, commands, arm, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  // 0.5.1: the ledger appends fire-and-forget, so on Windows a plain rmSync can
+  // race an in-flight appendFile and fail with ENOTEMPTY. Retry until it drains.
+  const cleanup = () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+  return { dir, logs, request, claim, store, broadcast, preStep, selection, selectCalls, commands, arm, cleanup };
 }
 
 const userMsg = (text) => ({ type: 'user/message', data: { role: 'user', content: [{ type: 'text', text }] } });
@@ -1127,7 +1130,7 @@ test('0.4.0 report: unpriced steps are counted, priced steps add up, prices neve
     const raw = await ledger.read('s');
     assert.equal(raw.some((row) => 'cost' in row || 'price' in row), false, 'a price correction must re-price history');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
   }
 });
 
