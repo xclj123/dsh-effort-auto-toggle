@@ -1,5 +1,47 @@
 # 变更记录
 
+## 0.5.1 — 2026-12-29
+
+Compatibility release for DSH **0.4.0-rc.1** plus small runtime hardening found
+while auditing the new host. No scheduling-behaviour changes.
+
+- **Fixed: the plugin was silently disqualified on DSH 0.4.x.**
+  `package.json` declared `engines.dsh: ">=0.2.1 <0.4.0-0"`. `dsh-app-boot`'s
+  `unmetRequirements()` decides on `engines.dsh` alone (peerDependencies are
+  ignored when it exists) with `semver.satisfies(runtimeVersion, range,
+  { includePrerelease: true })`; `0.4.0-rc.1` is **not** inside `<0.4.0-0`
+  (the lower bound `0.4.0-0` sits below every `0.4.0-rc.N`), so the host drops
+  the row in `prepareProfileEntries()` with only a `disabling profile plugin`
+  line. The existing live 0.4.2 kept working only because
+  `profiles/desktop/compatibility.json` held an exact-version exemption
+  (`"dsh-effort-auto-toggle@0.4.2": ["0.4.0-rc.1"]`), and exemptions are keyed
+  by `name@version`, so they do not travel to a new release. The upper bound is
+  now `<0.5.0-0` (next minor, prereleases included), which admits 0.4.0-rc.1
+  and every 0.4.x without an exemption.
+- **Verified against 0.4.0-rc.1** (asar source, all anchors agree with rc.5):
+  `agent/pre-step` waterfall with a mutable `payload.modelSelection` copy;
+  `agent.model.current()`/`select()`; `agent/inbox/claimed`; `agent/request`
+  (still present, still read-only validated); `session.readEvents()`; `Session`
+  events `session/event`, `turn/end`; `llm.resolveModelInfo` shape unchanged;
+  `settings.describe`/`update`; `commands.register`; `ctx.credentials.resolve`;
+  client `ctx.remote.credentials.set(ref, value)` and `ctx.remote.settings`;
+  `configForms`; the `conversation.input.right` slot, `modelSelection`
+  projection and `sessions.binding`.
+- **Hardened: a throwing credential service can no longer stall a step.** Both
+  `resolveScorerKey()` (host `credentials.resolve`) and the new
+  `readEventsSafely()` wrapper (host `session.readEvents`) now catch synchronous
+  throws and rejected promises alike and degrade to the documented fallback
+  (launch env / legacy snapshot probe) instead of letting the rejection escape
+  into `agent/pre-step`.
+- **Tests:** new `test/compat.test.mjs` pins the `engines.dsh` range against the
+  prerelease range table (0.4.0-rc.1 admits; 0.5.0 does not; 0.3.0-rc.5 still
+  admits), and host tests cover a credential service whose `resolve` throws
+  synchronously and one that rejects a promise. 113 cases total (three in the new
+  compat file), zero
+  dependencies.
+- **Docs:** both READMEs now state the tested range through 0.4.0-rc.1 and
+  explain the exact-version exemption rule.
+
 ## 0.5.0 — 2026-12-26
 
 P0 hardening + P1 scheduling-quality batch, verified against DSH **0.3.0-rc.5**.

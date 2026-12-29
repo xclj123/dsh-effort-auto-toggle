@@ -112,8 +112,12 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
         ? {
             id: 'sess-1', seq: events.length,
             // rc.5 promise API; snapshotEvents is forbidden for new calls.
-            readEvents: () => Promise.resolve(events),
-            snapshotEvents: () => { logs.warn.push('snapshotEvents must not be called when readEvents() exists'); return []; },
+            readEvents: opts.failReadEvents
+                ? () => { throw new Error('readEvents exploded'); }
+                : () => Promise.resolve(events),
+            snapshotEvents: opts.failReadEvents
+                ? () => events
+                : () => { logs.warn.push('snapshotEvents must not be called when readEvents() exists'); return []; },
             ownEvents: () => events,
             header: aopts.subagent ? { id: 'sess-1', origin: 'subagent', delegationDepth: 1 } : { id: 'sess-1' },
           }
@@ -1349,5 +1353,41 @@ test('0.5.0 /effort status reports scorer state and subagent policy', async () =
     const parsed = JSON.parse(result.text);
     assert.equal(parsed.scorer, 'heuristic (no key: REF_MISSING)');
     assert.equal(parsed.subagentPolicy, 'cap');
+  } finally { h.cleanup(); }
+});
+
+test('0.5.1 a synchronously throwing readEvents() degrades to the legacy snapshot probe (pre-step still decides)', async () => {
+  const h = harness({}, undefined, { modern: true, promiseEvents: true, failReadEvents: true });
+  try {
+    h.arm(true);
+    h.claim('看看这个函数');
+    const result = await h.preStep(toolHeavy('看看这个函数'), 1, 2);
+    assert.equal(result.effort, 'high', 'the legacy snapshot probe supplied the events that lifted this step');
+    assert.equal(result.decision.kind, 'enter');
+    assert.ok(!h.logs.warn.some((l) => l.includes('readEvents exploded')), 'the throw never escapes into the agent step');
+  } finally { h.cleanup(); }
+});
+
+test('0.5.1 a synchronous throw from credentials.resolve() degrades to the launch env, never stalls the step', async () => {
+  const credentials = { resolve: () => { throw new Error('keychain offline'); } };
+  const h = harness({ mode: 'minimax', minimaxApiKey: '', minimaxApiKeyEnv: 'REF_THROWING', minimaxBaseUrl: 'https://stub.invalid/v1' }, undefined, { modern: true, credentials });
+  try {
+    h.arm(true);
+    h.claim('你好', 1);
+    const result = await h.preStep([userMsg('你好')], 1, 2);
+    assert.equal(result.decision.kind, 'enter');
+    assert.ok(typeof result.effort === 'string' && result.effort.length > 0);
+  } finally { h.cleanup(); }
+});
+
+test('0.5.1 a rejected credentials.resolve() promise is contained and falls back', async () => {
+  const credentials = { resolve: () => Promise.reject(new Error('store locked')) };
+  const h = harness({ mode: 'minimax', minimaxApiKey: '', minimaxApiKeyEnv: 'REF_REJECTING', minimaxBaseUrl: 'https://stub.invalid/v1' }, undefined, { modern: true, credentials });
+  try {
+    h.arm(true);
+    h.claim('你好', 1);
+    const result = await h.preStep([userMsg('你好')], 1, 2);
+    assert.equal(result.decision.kind, 'enter');
+    assert.ok(typeof result.effort === 'string' && result.effort.length > 0);
   } finally { h.cleanup(); }
 });

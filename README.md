@@ -69,7 +69,7 @@ DeepSeek Harness（DSH）桌面版的推理档位自动调度插件：在输入�
 
 ## 前置要求
 
-- DeepSeek Harness 桌面版 0.2.1 到 0.3.0-rc.5（依赖点见下方「兼容性」；0.5.0 在 rc.5 上验证）
+- DeepSeek Harness 桌面版 0.2.1 到 0.4.0-rc.1（依赖点见下方「兼容性」；0.5.1 起 `engines.dsh` 放开到 `<0.5.0-0`，0.4.x 无需豁免即可加载）
 - Node.js ≥ 20（跑安装脚本与测试用；DSH 自带的 node 也行）
 
 打分模型**可选**：不配 key 时用 `--mode heuristic` 安装，纯启发式也能工作，
@@ -180,7 +180,7 @@ node tools/install.mjs --profile "<profile 目录>" --remove
 ## 测试
 
 ```bash
-npm test          # 107 个用例，零依赖（node --test），无需 npm install
+npm test          # 113 个用例，零依赖（node --test），无需 npm install
 node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEvents 探测完整
 ```
 
@@ -204,9 +204,9 @@ node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEven
 
 ## 兼容性
 
-宿主依赖点（已在 DSH **0.2.2-rc.3**、**0.2.2-rc.5**、**0.3.0-rc.2** 与 **0.3.0-rc.5** 的 asar 源码里复核；0.5.0 于 2026-12-26 对照 rc.5 实机验证）：
+宿主依赖点（已在 DSH **0.2.2-rc.3**、**0.2.2-rc.5**、**0.3.0-rc.2**、**0.3.0-rc.5** 与 **0.4.0-rc.1** 的 asar 源码里复核；0.5.0 于 2026-12-26 对照 rc.5 验证；0.5.1 于 2026-12-29 对照 rc.1 逐项核对）：
 
-**兼容 DSH 0.2.1 到 0.3.0-rc.5**：插件运行时自动探测宿主能力——旧宿主继续走
+**兼容 DSH 0.2.1 到 0.4.0-rc.1（`engines.dsh: ">=0.2.1 <0.5.0-0"`）**：插件运行时自动探测宿主能力——旧宿主继续走
 `agent/request` 改写路径，新宿主（effort 改走 `agent.model.select()`，`agent/request`
 只读校验）自动切换到 claim-time 决策路径，无需分别安装。
 
@@ -240,6 +240,12 @@ node tools/check.mjs   # 自检：d.ts 与导出对齐、打包清单、readEven
   把抬升排队到下一步。钩子注册用 `{ prepend: true }`，与宿主 `installModelSelection` 同款
 - `credentials` 服务（0.5.0 打分凭据）：`ctx.credentials.resolve(ref)` 每次操作现查；
   client 侧 `ctx.remote.credentials.set(ref, value)` 存 key；`role('secret')` 字段由宿主脱敏
+- **版本闸门（0.5.1 实锤）**：`dsh-app-boot` 的 `unmetRequirements()` 只看 `engines.dsh`（写了它就完全忽略
+  `peerDependencies`），用 `semver.satisfies(runtime, range, { includePrerelease: true })` 判定。上界写到
+  `<0.4.0-0` 会把所有 `0.4.0-rc.N` 排除在外（`0.4.0-0` 低于任何 rc）。不满足时该行在 `prepareProfileEntries()`
+  被丢弃，只在 stderr 留一行 `disabling profile plugin`。`profiles/<p>/compatibility.json` 里的豁免按
+  `name@version` 精确记（如 `"dsh-effort-auto-toggle@0.5.1": ["0.4.0-rc.1"]`），**换版本即失效**——所以升版时
+  要么把上界抬到下一个 minor（如 `<0.5.0-0`），要么给新版本补新豁免。0.5.1 已抬到 `<0.5.0-0`。
 
 **主动放弃的宿主面**：`appendPluginRecord`（会话内自埋点）与 `sessionProjections` 投影注册。
 前者所在的 `@deepseek-ai/dsh-session` 不在 profile 依赖里，local plugin 解析不到；

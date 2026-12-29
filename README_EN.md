@@ -106,8 +106,9 @@ passthrough path, killing that class of errors at the root.
 
 ## Requirements
 
-- DeepSeek Harness desktop 0.2.1 through **0.3.0-rc.5** (anchor list under
-  "Compatibility")
+- DeepSeek Harness desktop 0.2.1 through **0.4.0-rc.1** (anchor list under
+  "Compatibility"; since 0.5.1 `engines.dsh` reaches `<0.5.0-0`, so 0.4.x loads
+  without an exemption)
 - Node.js >= 20 (for the installer and tests; the DSH-bundled node works)
 
 A scorer model is OPTIONAL: install with `--mode heuristic` and it runs on
@@ -223,7 +224,7 @@ restart DSH.
 ## Tests
 
 ```bash
-npm test              # 107 cases, zero-dependency (node --test), no npm install
+npm test              # 113 cases, zero-dependency (node --test), no npm install
 node tools/check.mjs  # self-check: d.ts vs exports, packed files, readEvents probe
 ```
 
@@ -251,9 +252,9 @@ calibration, and the three subagent policies.
 
 ## Compatibility
 
-Host anchor points (verified against the DSH 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-rc.2 and 0.3.0-rc.5 asar; 0.5.0 audited and exercised live against rc.5 on 2026-12-26):
+Host anchor points (verified against the DSH 0.2.2-rc.3, 0.2.2-rc.5, 0.3.0-rc.2, 0.3.0-rc.5 and 0.4.0-rc.1 asar; 0.5.0 audited against rc.5 on 2026-12-26; 0.5.1 re-audited against rc.1 on 2026-12-29):
 
-**DSH 0.2.1 through 0.3.0-rc.5**: the plugin
+**DSH 0.2.1 through 0.4.0-rc.1 (`engines.dsh: ">=0.2.1 <0.5.0-0"`)**: the plugin
 probes the host at runtime — legacy hosts keep the `agent/request` rewrite path,
 modern hosts (where effort rides `agent.model.select()` and `agent/request` is
 validated read-only) switch to the claim-time decision path automatically.
@@ -298,6 +299,16 @@ validated read-only) switch to the claim-time decision path automatically.
 - `credentials` service (0.5.0 scorer key): `ctx.credentials.resolve(ref)` on
   every operation; client-side `ctx.remote.credentials.set(ref, value)` stores
   the key; `role('secret')` fields are redacted by the host settings API
+- **Version gate (proven in 0.5.1)**: `dsh-app-boot`'s `unmetRequirements()`
+  decides on `engines.dsh` alone (peerDependencies are ignored when it is
+  present) with `semver.satisfies(runtime, range, { includePrerelease: true })`.
+  An upper bound of `<0.4.0-0` excludes every `0.4.0-rc.N` (the bound `0.4.0-0`
+  sorts below all rc prereleases). A mismatch drops the row in
+  `prepareProfileEntries()` with only a `disabling profile plugin` stderr line.
+  `profiles/<p>/compatibility.json` exemptions are exact (`name@version` ->
+  runtime versions), so they do not carry over to a new plugin release. On each
+  DSH bump either raise the bound to the next minor (`<0.5.0-0`) or grant the
+  new version a fresh exemption; 0.5.1 raises the bound.
 
 **Deliberately not used**: `appendPluginRecord` (in-session plugin records) and
 `sessionProjections` registration. The former lives in
