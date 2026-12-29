@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format } from 'node:util';
 import { apply, DEFAULT_CONFIG , statsSummaryOf, __resetModelCache, __noteObservedEffort } from '../lib/index.js';
-import { buildReport, Ledger, renderReport } from '../lib/ledger.js';
+import { buildReport, Ledger, renderReport, __disposeLedgers } from '../lib/ledger.js';
 import { costOf, isPeakBeijing, priceFor } from '../lib/pricing.js';
 
 const AUTO = 'auto';
@@ -154,8 +154,10 @@ function harness(overrides = {}, efforts = [{ id: 'low' }, { id: 'high' }, { id:
   // client writes through the remote.settings RPC); arm() flips the store.
   const arm = (on) => { store.autoOn = on; };
   // 0.5.1: the ledger appends fire-and-forget, so on Windows a plain rmSync can
-  // race an in-flight appendFile and fail with ENOTEMPTY. Retry until it drains.
-  const cleanup = () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+  // race an in-flight appendFile and fail with ENOTEMPTY. Dispose the ledgers
+  // first (queued appends become no-ops and stop recreating the directory),
+  // then remove with a short retry window for any write already in flight.
+  const cleanup = () => { __disposeLedgers(); rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 }); };
   return { dir, logs, request, claim, store, broadcast, preStep, selection, selectCalls, commands, arm, cleanup };
 }
 
@@ -1130,6 +1132,7 @@ test('0.4.0 report: unpriced steps are counted, priced steps add up, prices neve
     const raw = await ledger.read('s');
     assert.equal(raw.some((row) => 'cost' in row || 'price' in row), false, 'a price correction must re-price history');
   } finally {
+    __disposeLedgers();
     rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
   }
 });
